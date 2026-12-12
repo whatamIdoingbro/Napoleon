@@ -18,12 +18,41 @@ public struct LaunchRecord: Codable, Identifiable, Sendable, Equatable {
     public var terminationReason: String?
     public var errorText: String?
     public var state: String
+    /// The execution architecture this record describes. Optional so records
+    /// written before §15.49 still decode — an absent value is unknown, not
+    /// "probably Wine".
+    public var architecture: ExecutionArchitecture?
+    /// Runtime identity as separate fields, so a reader never has to parse
+    /// one prose string to find out which runtime ran.
+    public var runtimeOrigin: RuntimeOrigin?
+    public var runtimeID: String?
+    public var runtimeUpstreamVersion: String?
+    public var runtimeProfileName: String?
+    public var runtimeHostArch: String?
+    public var runtimeWindowsArchs: [String]?
+    public var runtimeTranslation: RuntimeCPUTranslation?
+    /// Graphics strategy ID and the conditions that make the run comparable.
+    public var graphicsStrategyID: String?
+    public var launchCondition: LaunchCondition?
+    /// Redacted by `LaunchEnvironmentRecord` before it ever reaches disk.
+    public var environmentSummary: [String: String]?
 
     public init(id: UUID = UUID(), date: Date, gameName: String, executablePath: String,
                 backendID: String, backendName: String, runtimeDescription: String,
                 arguments: [String], workingDirectory: String, pid: Int32,
                 launchDuration: TimeInterval, exitCode: Int32?, terminationReason: String?,
-                errorText: String?, state: String) {
+                errorText: String?, state: String,
+                architecture: ExecutionArchitecture? = nil,
+                runtimeOrigin: RuntimeOrigin? = nil,
+                runtimeID: String? = nil,
+                runtimeUpstreamVersion: String? = nil,
+                runtimeProfileName: String? = nil,
+                runtimeHostArch: String? = nil,
+                runtimeWindowsArchs: [String]? = nil,
+                runtimeTranslation: RuntimeCPUTranslation? = nil,
+                graphicsStrategyID: String? = nil,
+                launchCondition: LaunchCondition? = nil,
+                environmentSummary: [String: String]? = nil) {
         self.id = id
         self.date = date
         self.gameName = gameName
@@ -39,6 +68,17 @@ public struct LaunchRecord: Codable, Identifiable, Sendable, Equatable {
         self.terminationReason = terminationReason
         self.errorText = errorText
         self.state = state
+        self.architecture = architecture
+        self.runtimeOrigin = runtimeOrigin
+        self.runtimeID = runtimeID
+        self.runtimeUpstreamVersion = runtimeUpstreamVersion
+        self.runtimeProfileName = runtimeProfileName
+        self.runtimeHostArch = runtimeHostArch
+        self.runtimeWindowsArchs = runtimeWindowsArchs
+        self.runtimeTranslation = runtimeTranslation
+        self.graphicsStrategyID = graphicsStrategyID
+        self.launchCondition = launchCondition
+        self.environmentSummary = environmentSummary
     }
 
     public var outcomeLabel: String {

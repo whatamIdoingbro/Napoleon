@@ -115,12 +115,13 @@ final class XboxGDKBackendTests: XCTestCase {
         XCTAssertTrue(verdict.headline.contains("experimental"))
     }
 
-    func testPCGameClassifiesWithoutVictory() {
+    func testPCGameClassifiesWithoutABackend() {
         let verdict = CompatibilityService.verdict(for: pcGameFile())
         XCTAssertEqual(verdict.status, .windowsPCGame)
         XCTAssertFalse(verdict.candidateBackendIDs.contains(XboxGDKBackend.backendID),
                        "ordinary Windows PE must not route to the Xbox backend")
-        XCTAssertTrue(verdict.candidateBackendIDs.contains(WineBackend.backendID))
+        XCTAssertTrue(verdict.candidateBackendIDs.isEmpty,
+                      "no ordinary Wine runtime remains in Napoleon")
     }
 
     func testNativeUnchanged() {
@@ -133,12 +134,13 @@ final class XboxGDKBackendTests: XCTestCase {
     }
 
     @MainActor
-    func testBackendSelectionMirrorsWine() throws {
+    func testBackendSelectionStaysSeparate() throws {
         let fixture = try makeFixtureInstallation(
             root: FileManager.default.temporaryDirectory
                 .appending(path: "vi-fixture-\(UUID().uuidString)"))
-        // Console executables go ONLY to the VIctory backend; Wine refuses.
-        XCTAssertFalse(WineBackend().canLaunch(consoleFile()))
+        // Console executables go ONLY to the VIctory backend; the native
+        // backend refuses them.
+        XCTAssertFalse(NativeMacBackend().canLaunch(consoleFile()))
         XCTAssertTrue(XboxGDKBackend(testInstallation: fixture).canLaunch(consoleFile()))
         // Ordinary Windows PE never routes to the Xbox backend.
         XCTAssertFalse(XboxGDKBackend(testInstallation: fixture).canLaunch(pcGameFile()))
@@ -167,7 +169,8 @@ final class XboxGDKBackendTests: XCTestCase {
             _ = try await backend.launch(LaunchRequest(
                 titleName: "GDK title", file: consoleFile(), backendID: XboxGDKBackend.backendID,
                 arguments: [], environment: [:],
-                workingDirectory: FileManager.default.temporaryDirectory, prefixPath: nil))
+                workingDirectory: FileManager.default.temporaryDirectory, prefixPath: nil),
+                selection: RuntimeSelection.xboxGDK())
             XCTFail("launch must refuse without a validated VIctory runtime")
         } catch {
             // Expected.
@@ -193,7 +196,8 @@ final class XboxGDKBackendTests: XCTestCase {
             _ = try await backend.launch(LaunchRequest(
                 titleName: "GDK title", file: consoleFile(), backendID: XboxGDKBackend.backendID,
                 arguments: [], environment: [:],
-                workingDirectory: FileManager.default.temporaryDirectory, prefixPath: nil))
+                workingDirectory: FileManager.default.temporaryDirectory, prefixPath: nil),
+                selection: RuntimeSelection.xboxGDK())
             XCTFail("launch must refuse when the loader/HLE host is absent")
         } catch {
             // Expected.
@@ -306,7 +310,8 @@ final class XboxGDKBackendTests: XCTestCase {
         let game = try await backend.launch(LaunchRequest(
             titleName: "Spaced Title", file: title, backendID: XboxGDKBackend.backendID,
             arguments: ["--console", "series-s"], environment: [:],
-            workingDirectory: titleDir, prefixPath: nil))
+            workingDirectory: titleDir, prefixPath: nil),
+            selection: RuntimeSelection.xboxGDK())
         XCTAssertGreaterThan(game.pid, 0, "process spawn must yield a real pid")
 
         // Wait for the echo to exit (bounded).
@@ -420,7 +425,15 @@ final class XboxGDKBackendTests: XCTestCase {
             .write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
 
-        let titleURL = URL(fileURLWithPath: "/gdk/title with spaces.exe")
+        // A real package folder: the backend mirrors it before spawning, and
+        // a fixture path that does not exist would (correctly) refuse.
+        let package = root.appending(path: "package", directoryHint: .isDirectory)
+        let archiveFolder = package.appending(path: "pack/core_licenses_data", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: archiveFolder, withIntermediateDirectories: true)
+        try Data("rpF".utf8).write(to: package.appending(path: "core_licenses_data.rpf"))
+        try Data("rpF".utf8).write(to: archiveFolder.appending(path: "core_licenses_data.rpf"))
+        let titleURL = package.appending(path: "title with spaces.exe")
+        try Data().write(to: titleURL)
         let title = DiscoveredFile(
             id: titleURL.path, name: "title with spaces.exe", relativePath: "t.exe",
             url: titleURL, size: 1, category: .executable, format: .peX64,
@@ -431,8 +444,10 @@ final class XboxGDKBackendTests: XCTestCase {
         backend.prevalidationRunner = { _ in (0, "") }
         let game = try await backend.launch(LaunchRequest(
             titleName: "Stage title", file: title, backendID: XboxGDKBackend.backendID,
-            arguments: [], environment: [:],
-            workingDirectory: FileManager.default.temporaryDirectory, prefixPath: nil))
+            arguments: [],
+            environment: ["NAPOLEON_GDK_OVERLAY_BASE": root.appending(path: "overlays").path],
+            workingDirectory: FileManager.default.temporaryDirectory, prefixPath: nil),
+            selection: RuntimeSelection.xboxGDK())
 
         // Give the script time to print and settle into sleep.
         try await Task.sleep(nanoseconds: 700_000_000)
@@ -448,7 +463,7 @@ final class XboxGDKBackendTests: XCTestCase {
         XCTAssertFalse(game.isAlive, "the game must not survive a stop request")
         XCTAssertTrue(ProcessTerminator.descendantPIDs(of: game.pid).isEmpty,
                       "no descendants may remain after tree termination")
-        XCTAssertEqual(game.state, .terminatedByUser)
+        XCTAssertEqual(game.state, RunningGameState.terminatedByUser)
     }
 
     // MARK: Real-machine verification against the actual VIctory build

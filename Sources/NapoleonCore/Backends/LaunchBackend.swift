@@ -9,7 +9,10 @@ public protocol LaunchBackend: AnyObject {
     /// requires inspecting runtimes or running version queries.
     func refresh() async
     func canLaunch(_ file: DiscoveredFile) -> Bool
-    func launch(_ request: LaunchRequest) async throws -> RunningGame
+    /// Launches under an explicit, already-resolved runtime selection. A
+    /// backend must honour `selection` and must never substitute a runtime it
+    /// found by searching the filesystem itself.
+    func launch(_ request: LaunchRequest, selection: RuntimeSelection) async throws -> RunningGame
     /// Requests graceful termination of a game this backend started.
     func stop(_ game: RunningGame) async
     /// Called once when a game this backend started has exited or been
@@ -20,6 +23,13 @@ public protocol LaunchBackend: AnyObject {
 
 extension LaunchBackend {
     public func gameDidEnd(_ game: RunningGame) async {}
+
+    /// Convenience for callers that only need the backend's own default. The
+    /// launch path never uses it: `ExecutionManager` always passes the
+    /// selection it resolved, so authority has one owner.
+    public func launch(_ request: LaunchRequest) async throws -> RunningGame {
+        try await launch(request, selection: RuntimeSelection.native())
+    }
 }
 
 /// Default no-op refresh for simple backends.

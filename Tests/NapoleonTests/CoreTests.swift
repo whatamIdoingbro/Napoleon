@@ -132,10 +132,12 @@ final class CompatibilityServiceTests: XCTestCase {
         let file = makeFile(format: .peX64, analysis: analysis)
         let verdict = CompatibilityService.verdict(for: file)
         XCTAssertEqual(verdict.status, .windowsPCGame)
-        // Wine and GPTK are the legitimate candidate backends.
-        XCTAssertTrue(verdict.candidateBackendIDs.contains(WineBackend.backendID))
-        XCTAssertTrue(verdict.candidateBackendIDs.contains(GamePortingToolkitBackend.backendID))
+        // §15.56 removed the ordinary Wine route, so a plain Windows PC
+        // executable is recognised and honestly reported as having no backend.
+        XCTAssertTrue(verdict.candidateBackendIDs.isEmpty)
+        XCTAssertTrue(verdict.details.contains { $0.contains("no backend for ordinary Windows PC executables") })
         XCTAssertFalse(verdict.candidateBackendIDs.contains(NativeMacBackend.backendID))
+        XCTAssertFalse(verdict.candidateBackendIDs.contains(XboxGDKBackend.backendID))
     }
 
     func testXVDisDataOnly() {
@@ -162,14 +164,14 @@ final class CompatibilityServiceTests: XCTestCase {
 
     @MainActor
     func testLaunchabilityRequiresReadyBackend() {
-        // A windowsPCGame verdict is launchable only when a Wine-family backend
-        // is actually ready — never by assumption.
+        // A verdict is launchable only when a candidate backend is actually
+        // ready — never by assumption.
         let analysis = PEAnalysis(format: .peX64, subsystem: 2, imports: ["KERNEL32.dll"], markers: [])
         let file = makeFile(format: .peX64, analysis: analysis)
         let verdict = CompatibilityService.verdict(for: file)
 
-        let unavailable = WineBackend()
-        XCTAssertEqual(unavailable.info.status, .unavailable)
+        let unavailable = XboxGDKBackend()
+        XCTAssertNotEqual(unavailable.info.status, .ready)
         XCTAssertFalse(CompatibilityService.isLaunchable(verdict, backends: [unavailable]))
     }
 }
@@ -461,64 +463,6 @@ final class WineRuntimeTests: XCTestCase {
         }
     }
 
-    @MainActor
-    func testWineBackendRefusesConsoleExecutables() {
-        let consoleFile = DiscoveredFile(
-            id: "/gdk/game.exe", name: "game_scarlett_master.exe", relativePath: "game.exe",
-            url: URL(fileURLWithPath: "/gdk/game.exe"), size: 120_000_000,
-            category: .executable, format: .peX64,
-            peAnalysis: PEAnalysis(format: .peX64, subsystem: 2,
-                                   imports: ["d3d12_xs.dll", "libHttpClient.GDK.dll"],
-                                   markers: ["XGameRuntimeInitialize"]))
-        let backend = WineBackend()
-        XCTAssertFalse(backend.canLaunch(consoleFile),
-                       "Wine backend must refuse Xbox GDK console executables even if Wine is installed")
-    }
-
-    @MainActor
-    func testWineBackendUnavailableWithoutWine() {
-        let backend = WineBackend()
-        // Without an installed/validated runtime the backend must not claim ready.
-        XCTAssertNotEqual(backend.info.status, .ready)
-        XCTAssertFalse(backend.canLaunch(DiscoveredFile(
-            id: "/p/game.exe", name: "game.exe", relativePath: "game.exe",
-            url: URL(fileURLWithPath: "/p/game.exe"), size: 1000,
-            category: .executable, format: .peX64,
-            peAnalysis: PEAnalysis(format: .peX64, subsystem: 2,
-                                   imports: ["KERNEL32.dll"], markers: []))))
-    }
-
-    func testPrefixManagerRefusesOutsideRoot() async {
-        let manager = WinePrefixManager.shared
-        let outside = URL(fileURLWithPath: "/tmp/napoleon-outside-prefix-\(UUID().uuidString)")
-        do {
-            try await manager.deletePrefix(at: outside, confirmed: true)
-            XCTFail("Deleting a prefix outside the managed root must throw")
-        } catch {
-            // Expected.
-        }
-        if let wine = await RuntimeManager.shared.preferredWine() {
-            // Only test creation refusal path if a wine exists (creation itself
-            // would take minutes; we only verify the guard).
-            do {
-                try await manager.createPrefix(at: outside, using: URL(fileURLWithPath: wine.binaryPath))
-                XCTFail("Creating a prefix outside the managed root must throw")
-            } catch {
-                // Expected.
-            }
-        }
-    }
-
-    func testPrefixValidationAndListing() async {
-        let manager = WinePrefixManager.shared
-        let root = manager.prefixRoot
-        // A directory without drive_c is not a valid prefix.
-        let invalidPrefix = root.appendingPathComponent("does-not-exist-\(UUID().uuidString)")
-        let valid = await manager.isValidPrefix(invalidPrefix)
-        XCTAssertFalse(valid)
-        // Listing must not crash on a missing root.
-        _ = await manager.listPrefixes()
-    }
 }
 
 // MARK: - Launch history

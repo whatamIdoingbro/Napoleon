@@ -23,6 +23,32 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var content: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                SavedGamesSection()
+                RuntimeDiagnosticsSection()
+                discoveredSection
+            }
+            .padding(28)
+        }
+        .task { await state.refreshGames() }
+    }
+
+    /// Titles found by scanning the configured game directory. These are
+    /// discovered, not added: an entry here only launches when the scan found
+    /// a compatible executable.
+    @ViewBuilder
+    private var discoveredSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Discovered in \(state.gameDirectory.path)")
+                .font(.headline)
+                .foregroundStyle(Theme.textPrimary)
+            discoveredContent
+        }
+    }
+
+    @ViewBuilder
+    private var discoveredContent: some View {
         if state.isScanning && state.titles.isEmpty {
             VStack(spacing: 12) {
                 ProgressView()
@@ -32,18 +58,46 @@ struct LibraryView: View {
                     .foregroundStyle(Theme.textSecondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if state.titles.isEmpty, state.gameDirectoryIsUnavailable {
+            unavailableState
         } else if state.titles.isEmpty {
             emptyState
         } else {
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 250, maximum: 340), spacing: 14)], spacing: 14) {
-                    ForEach(state.titles) { title in
-                        GameCard(title: title)
-                    }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 250, maximum: 340), spacing: 14)], spacing: 14) {
+                ForEach(state.titles) { title in
+                    GameCard(title: title)
                 }
-                .padding(28)
             }
         }
+    }
+
+    /// The drive is the problem, so say that. The library is not empty because
+    /// the user has no games; it is empty because nothing is mounted there.
+    @ViewBuilder
+    private var unavailableState: some View {
+        let probe = state.gameDirectoryStorage
+        VStack(spacing: 14) {
+            Image(systemName: probe.state == .volumeUnmounted ? "externaldrive.badge.xmark" : "exclamationmark.triangle")
+                .font(.system(size: 40, weight: .light))
+                .foregroundStyle(Theme.statusYellow)
+            Text(probe.state.label)
+                .font(.headline)
+                .foregroundStyle(Theme.textPrimary)
+            Text(probe.state.detail(volumeName: probe.volumeName, path: probe.path))
+                .font(.callout)
+                .foregroundStyle(Theme.textSecondary)
+                .multilineTextAlignment(.center)
+            Text(probe.path)
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(Theme.textTertiary)
+            HStack(spacing: 10) {
+                Button("Rescan") { Task { await state.rescan() } }
+                    .disabled(state.isScanning)
+                NavigationLinkSettings()
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(28)
     }
 
     private var emptyState: some View {
@@ -63,7 +117,9 @@ struct LibraryView: View {
                 NavigationLinkSettings()
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity)
+        .padding(18)
+        .card()
     }
 }
 

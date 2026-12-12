@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import NapoleonCore
 
 /// Headless diagnostics runner. Exercises the same core services the GUI uses,
@@ -10,6 +11,58 @@ import NapoleonCore
 struct NapoleonCLI {
     @MainActor
     static func main() async {
+        // §15.56: `napoleon runtime …` was the ordinary Wine runtime
+        // manager. Ordinary Wine was removed from Napoleon, so the whole
+        // subcommand is gone rather than left as a dead entry point. Xbox GDK
+        // diagnostics live under `napoleon gdk …` instead.
+        let rawArguments = Array(CommandLine.arguments.dropFirst())
+        if rawArguments.first == "gdk" {
+            let output = await XboxGDKCommand.run(.parse(Array(rawArguments.dropFirst())))
+            print(output.text)
+            exit(output.exitCode)
+        }
+
+        // `napoleon controller …` reports the six stages of §7. It starts the
+        // same GameController observation the app uses and prints what is
+        // verified, what is unavailable and what still lacks evidence.
+        if rawArguments.first == "controller" {
+            let service = ControllerService()
+            service.begin()
+            // §15.59: GameController activates its shared device session
+            // asynchronously. A pad macOS has already connected can arrive a
+            // few dozen milliseconds after `begin()`, so an immediate read
+            // reports "no game controller" for a device that is present. Pump
+            // the main run loop for a bounded moment before deciding; the
+            // same race made the first Rosetta check a false negative.
+            let deadline = Date().addingTimeInterval(2)
+            while service.snapshots.isEmpty, Date() < deadline {
+                try? await Task.sleep(for: .milliseconds(50))
+                service.refresh()
+            }
+            service.refresh()
+            let diagnostics = service.diagnostics()
+            print(diagnostics.headline)
+            print("────────────────────────────────────────────")
+            for stage in diagnostics.stages {
+                print("[\(stage.status.label)] \(stage.id.title)")
+                print("  \(stage.detail)")
+            }
+            for snapshot in diagnostics.snapshots {
+                print("Device: \(snapshot.name) [P\(snapshot.playerIndex + 1)] \(snapshot.category)")
+            }
+            service.end()
+            exit(diagnostics.isFullyVerified ? 0 : 3)
+        }
+
+        // `napoleon game …` shares one service layer with the app: the same
+        // inspection, the same library store, the same launch resolution.
+        if rawArguments.first == "game" {
+            let command = GameCommand.parse(Array(rawArguments.dropFirst()))
+            let output = await GameCommandRunner.run(command)
+            print(output.text)
+            exit(output.exitCode)
+        }
+
         print("Napoleon CLI diagnostics — v\(AppInfo.version)")
         print("────────────────────────────────────────────")
 
@@ -43,11 +96,19 @@ struct NapoleonCLI {
 
         // Game directory: argument 1 overrides the default (skip flags).
         let positional = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("--") }
-        let fm = FileManager.default
-        let defaultDir = fm.homeDirectoryForCurrentUser.appendingPathComponent("Documents/Data")
+        // The game directory is configurable: an explicit argument wins, then
+        // the stored preference, then the external volume when it is mounted.
+        let defaultDir: URL = {
+            if let raw = UserDefaults.standard.string(forKey: "napoleon.gameDirectory"), !raw.isEmpty {
+                return URL(fileURLWithPath: raw, isDirectory: true)
+            }
+            return GameStorageLocations.defaultGameDirectory
+        }()
         let target = positional.first.map { URL(fileURLWithPath: $0) } ?? defaultDir
 
+        let storage = GamePathResolver.describe(target)
         print("Scanning    : \(target.path)")
+        print("Storage     : \(storage.state.label)\(storage.volumeName.map { " (volume \"" + $0 + "\")" } ?? "")")
         let scanner = GameScanner()
         let report = await scanner.scan(root: target)
         print("Root valid  : \(report.rootValid ? "yes" : "no")")

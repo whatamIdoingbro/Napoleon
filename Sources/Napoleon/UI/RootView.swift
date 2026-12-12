@@ -96,6 +96,21 @@ struct RootView: View {
         }
         .background(Theme.background)
         .task { await state.bootstrap() }
+        .overlay {
+            if state.showsOnboarding {
+                ZStack {
+                    Color.black.opacity(0.35)
+                        .ignoresSafeArea()
+                    OnboardingView(onFinish: { state.completeOnboarding() })
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(Theme.cardElevated, lineWidth: 1))
+                        .shadow(color: .black.opacity(0.4), radius: 24, y: 8)
+                }
+                .transition(.opacity)
+            }
+        }
     }
 
     @ViewBuilder

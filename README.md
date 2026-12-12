@@ -31,7 +31,8 @@ NapoleonCore/
 ├── Runtime/
 │   ├── RuntimeManager.swift     # Wine/GPTK/Rosetta detection & validation
 │   ├── RuntimeEnvironment.swift # centralized child-process env builder (WINEPREFIX, PATH)
-│   └── WinePrefixManager.swift  # isolated prefixes under Application Support
+│   ├── WinePrefixManager.swift  # isolated prefixes under Application Support
+│   └── NapoleonRuntime/         # Phase 1 managed-runtime store contract (UI-free)
 ```
 
 ### Backends
@@ -49,6 +50,21 @@ Validate game → validate executable → select backend → validate backend/ru
 (Xbox GDK only: VIctory dry-pass validation → prefix initialization) →
 spawn process → **verify process creation (pid > 0)** →
 monitor (2 s sampling; no idle cost) → record exit status → produce diagnostic report.
+
+### Managed runtime (Phase 1: store contract)
+
+The long-term managed runtime — building and distributing upstream Wine, runtime validation and updating, isolated
+prefixes, replaceable graphics backends, dependency overrides, licensing, external-volume storage, and a testable
+incremental roadmap — is documented in [`Docs/NAPOLEON_RUNTIME.md`](Docs/NAPOLEON_RUNTIME.md). Phase 1 of that
+design (the runtime store contract) is implemented; see `Docs/NAPOLEON_RUNTIME.md` §15.46 for the acceptance record and §15.47 for the external-build safety audit.
+
+Napoleon still ships **no** Wine runtime and downloads/compiles nothing. The implemented store is empty by default
+and reports that honestly. `NapoleonCLI runtime status|list|inspect|select|resolve|validate` inspects it and lets you
+choose a runtime (`runtime select <id>`, `runtime select --auto`), and Runtime Manager shows a collapsible
+**Napoleon Runtime** section with the resolved store, volume capability, free space, installed count and a picker that
+reports the authority decision — stored preference, resolved runtime and refusal are shown as three different things
+(§15.50).
+Every existing backend and launch path is unchanged.
 
 ### VIctory runtime discovery
 
@@ -69,13 +85,24 @@ exit codes. When a metric cannot be sampled, the UI shows **unavailable**.
 
 ## What Napoleon does
 
-- **Game directory discovery** — scans a configurable game directory (default `~/Documents/Data/`), strictly read-only.
+- **Game directory discovery** — scans a configurable game directory (default `/Volumes/Geonix/Games/GTA 6`, the external APFS volume dedicated to game storage; the pre-§15.53 `~/Documents/Data/` is still recognised), strictly read-only.
+- **External-volume safety** — a disconnected drive is reported as *Game files unavailable* and never as a deleted game. Storage is classified (`available` / `missing` / `volumeUnmounted` / `permissionDenied` / `volumeMoved`) on every probe, and a storage problem never becomes a blocking failure.
 - **Executable identification** — parses real binary headers: PE32/PE32+ (x86, x86-64, ARM64) including import tables, Mach-O (ARM64/x86-64/universal), Xbox `.xvd` images. Extension-less native binaries are recognized by magic bytes.
 - **Honest compatibility verdicts** — file recognition is never conflated with compatibility. Each title gets a per-executable technical report with the reasoning, not just a status.
 - **Modular execution backends** — native Mach-O execution is ready; Windows compatibility layers and Xbox console execution are reported honestly as unavailable, with the technical reason.
 - **Hardware diagnostics** — real measurements from sysctl/Mach/Metal (no fabricated numbers), OSLog-structured logging, in-app log viewer, per-app memory footprint.
 - **Persistent settings** — game directory, accent color, scan-on-launch, verbose logging (UserDefaults; validated before use).
+- **Game library** — the executable browser adds a Windows title by file, never by guessed path; the entry keeps a stable ID, PE facts, backend, per-title runtime preference, working directory, arguments, environment overrides and notes in one versioned, atomically written document. Removing an entry never touches the game files.
+- **Explicit backend choice** — *Standard Windows Application (Wine)* or *Xbox GDK Title (GDK backend)*. Only a genuinely **Available** backend permits a launch; the GDK route reports Experimental even when VIctory is runnable and always discloses that dependency. A `.exe` is never treated as proof of either.
+- **Honest launch preparation** — one plan per saved game resolves its runtime in a fixed order (per-title → global → automatic), reports the source, and refuses rather than falling back silently. No game is executed by this workflow.
+- **Library dashboard** — grid or list, search by title or file name, eight filters computed from real state, four deterministic sort orders, and fallback artwork derived from each title's own initials. View preferences persist across launches.
+- **Launch readiness** — independent per-game checks (executable, PE image, architecture, backend, runtime, working directory, configuration) each reporting Passed / Warning / Failed / Unknown / Not applicable. An Xbox GDK title is never called ready from its `.exe`, and `Unknown` never counts as `Passed`.
+- **Launch history** — a title's own records from the existing launch store; an unknown architecture stays unknown, and a title that was never attempted says so instead of showing a placeholder success.
+- **First-run onboarding** — five skippable steps, persisted and replayable from Settings.
+- **Runtime installer (§15.54)** — Napoleon can acquire, build and publish its own x86-64 Wine (`reference-x86_64`, Rosetta 2) in a store it owns. Acquisition is ordered: HTTPS and a trusted host, then SHA-512 against WineHQ's signed checksum list, then detached OpenPGP signature verification — and extraction never happens before that passes. A toolchain preflight inspects real Mach-O headers, so an arm64 `pkg-config` or `mingw-w64` is named as a blocker instead of failing deep inside `make`. A built runtime is validated (architecture, exec bit, helper trees, `--version` in a throwaway prefix) before it can be published, and a failed attempt leaves the previous runtime untouched. `NapoleonCLI runtime preflight|releases|readiness` report the same facts the UI shows.
+- **Honest install state** — `runtime readiness` on this machine currently prints *NOT ready* with five named blockers (three arm64 build tools, no OpenPGP implementation, unverified checksum-list signature). No runtime has been built or published, and the installer says so rather than showing a progress bar that never finishes.
 
+- **One readiness authority (§15.55)** — `ReadinessEngine` evaluates seventeen named checks and is the only source both the CLI (`runtime readiness --json`) and the installer UI read; there is no second set of checks. Every failing check carries its evidence, its failure reason, what the user would have to do, and whether that action would change this Mac. *Unknown* is a first-class state and never counts as ready, an optional warning can never upgrade a failure, and a missing checksum stays a blocker instead of being filled with a placeholder. `runtime toolchain` audits each build tool against its own requirement rather than requiring the whole toolchain to be x86-64.
 ## Current game compatibility status
 
 The configured `~/Documents/Data/` directory contains an **Xbox Series X|S GDK console build**
@@ -120,7 +147,8 @@ directly to Privacy & Security → Files and Folders instead of silently showing
 
 ```sh
 swift run NapoleonCLI                 # headless diagnostics (hardware + full scan report)
-swift test               # test suite (65 tests)
+swift run NapoleonCLI game list       # the saved game library (add | inspect | configure | resolve | remove)
+swift test               # NEVER BARE: 4 real-machine opt-ins (see Testing)
 swift build                           # debug build
 ```
 
@@ -142,12 +170,15 @@ Sources/
 │   ├── GameScanner.swift    #   Actor-based read-only directory scanner
 │   ├── LaunchService.swift  #   Backend registry: native / Windows-compat / Xbox console
 │   ├── HardwareService.swift#   sysctl + Mach + Metal measurements
-│   └── Log.swift            #   OSLog + in-memory ring buffer
+│   ├── Log.swift            #   OSLog + in-memory ring buffer
+│   ├── Library/             #   Game library, executable inspection, launch planning (~15.51)
+│   └── NapoleonRuntime/     #   Phase 1 managed-runtime store contract (UI-free)
 ├── Napoleon/                # SwiftUI application
 │   ├── App/                 #   Entry point, AppState (@MainActor @Observable)
-│   └── UI/                  #   RootView, Dashboard, Library, Details, Diagnostics, Settings
+│   └── UI/                  #   RootView, Dashboard, Library (+SavedGames/AddGame/Configuration), Details, Settings
 └── NapoleonCLI/             # Headless diagnostics runner (build/CI smoke tests)
 Tests/NapoleonTests/         # Test runner executable
+    └── NapoleonRuntimeTests.swift  # 49 isolated store/validator/prefix tests
 ```
 
 Design principles:
@@ -162,7 +193,8 @@ Design principles:
 | Check | Result |
 |---|---|
 | `swift build` (debug + release, `--arch arm64`) | ✅ clean, **zero warnings** |
-| `swift test` (real XCTest suite) | ✅ **65/65 pass** |
+| `Scripts/run_safe_tests.sh` (129-test allowlist, no `testReal*`) | ✅ **129/129 pass** |
+| `zsh Scripts/build_app.sh` (Phase 1 store) | ✅ release arm64 app builds and launches |
 | Native execution self-test (`NapoleonCLI --selftest-native`) | ✅ process created & pid verified → exit code 0 collected → stdout captured |
 | Wine / GPTK detection (this machine) | Detection runs and reports honestly: no GPTK installed → GPTK backend correctly Unavailable; **Whisky Wine 7.7 detected, validated and exercised** (real prefix creation, real `cmd /c echo` launch, output captured) |
 | Xbox GDK executable classification | ✅ real 120 MB GDK binary classified `windowsGDKConsole`, refused with full reasoning |
@@ -183,13 +215,27 @@ Design principles:
 ## Testing
 
 ```sh
-swift test                              # 65 tests: PE/Mach-O parsing, compatibility
-                                        # verdicts, scanner (incl. .app bundles),
-                                        # native execution (real /bin/echo + /bin/sleep
-                                        # launches, stop, exit codes, metrics sampling),
-                                        # execution manager (duplicates, refusals),
-                                        # Wine detection honesty + console refusal,
-                                        # prefix root guards, launch history persistence
+# The safe suite is an explicit positive allowlist (385 specifiers), not a
+# "skip the real ones" filter. The runner verifies the allowlist against
+# `swift test list`, prints every selected name, and aborts if any
+# testReal* appears. See Docs/NAPOLEON_RUNTIME.md §15.47.5.
+Scripts/run_safe_tests.sh --check        # verify allowlist; executes nothing
+Scripts/run_safe_tests.sh                # run exactly the 385 allowlisted tests
+
+# Covers PE/Mach-O parsing, compatibility verdicts, scanner (.app bundles),
+# native execution, execution manager, Wine detection honesty, prefix guards,
+# launch history, the managed-runtime store/validator/prefix suites, and the
+# §15.51 game library (executable inspection, persistence, migration, backend
+# separation, per-title runtime priority, CLI/API parity) and the §15.54
+# runtime installer (lifecycle legality, source authenticity honesty, archive
+# traversal refusal, disk guards, binary validation, dependency pinning,
+# update/removal safety) and the §15.55 build-readiness suites: all eleven
+# OpenPGP trust states, dependency provenance (missing hash, missing source,
+# tamper, algorithm, architecture), per-tool toolchain judgements (a native
+# arm64 compiler that emits x86-64 PE is correct; bison 2.3 is not), the
+# seventeen-check readiness engine under one-changed-prerequisite tests, and
+# the safety prohibitions themselves.
+# Do NOT run bare "swift test": it includes four real-machine tests.
 swift run NapoleonCLI --selftest-native # end-to-end native launch verification
 swift run NapoleonCLI                   # hardware + runtime + library diagnostics
 ```

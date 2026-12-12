@@ -33,11 +33,21 @@ public final class NativeMacBackend: LaunchBackend {
         }
     }
 
-    public func launch(_ request: LaunchRequest) async throws -> RunningGame {
+    public func launch(_ request: LaunchRequest, selection: RuntimeSelection) async throws -> RunningGame {
         let file = request.file
         let runtime = file.format == .machOX86_64
             ? "macOS (Rosetta 2 x86-64 translation)"
             : "macOS native (ARM64)"
+        // Native launches carry no Wine identity: the record says "native",
+        // and every Wine field stays nil rather than echoing a stray value.
+        let facts = LaunchCondition.hostFacts(environment: request.environment)
+        let condition = LaunchCondition(
+            graphics: GraphicsStrategy.wineBuiltin,
+            render: .unknown, macOSVersion: facts.macOSVersion,
+            hostArchitecture: facts.hostArchitecture,
+            rosettaAvailable: facts.rosettaAvailable,
+            environment: facts.environment,
+            unknownNotes: ["a native launch reports no graphics device choice"])
 
         let game = RunningGame(
             titleName: request.titleName,
@@ -46,7 +56,8 @@ public final class NativeMacBackend: LaunchBackend {
             backendName: "Native macOS",
             arguments: request.arguments,
             workingDirectory: request.workingDirectory,
-            runtimeDescription: runtime)
+            runtimeDescription: runtime,
+            launchCondition: condition)
 
         if file.url.pathExtension.lowercased() == "app" {
             return try await launchBundle(game: game, request: request)

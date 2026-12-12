@@ -113,12 +113,36 @@ public struct GPTKStatus: Sendable, Equatable {
     public let wineVersion: String?
     public let d3dmetalDetected: Bool
     public let d3dmetalPaths: [String]
+    /// Existing candidate directories that did not contain an executable Wine
+    /// binary. These are not usable GPTK runtimes.
+    public let incompleteRootPaths: [String]
+    /// Incomplete candidates that contain GPTK redistributable components
+    /// (D3DMetal). A redistributable alone is not a complete Wine runtime.
+    public let redistributableRootPaths: [String]
+    /// Every candidate root examined, in priority order.
+    public let searchedRootPaths: [String]
+
+    public var isComplete: Bool {
+        wineBinaryPath != nil
+    }
+
+    public var isRedistributableOnly: Bool {
+        wineBinaryPath == nil && !redistributableRootPaths.isEmpty
+    }
 
     public var summary: String {
-        if wineBinaryPath == nil { return "Game Porting Toolkit not found in known locations." }
-        var text = "GPTK Wine \(wineVersion ?? "(version query failed)")"
-        text += d3dmetalDetected ? " · D3DMetal components present" : " · D3DMetal components NOT found"
-        return text
+        if wineBinaryPath != nil {
+            var text = "GPTK Wine \(wineVersion ?? "(version query failed)")"
+            text += d3dmetalDetected ? " · D3DMetal components present" : " · D3DMetal components NOT found"
+            return text
+        }
+        if let redistributable = redistributableRootPaths.first {
+            return "GPTK redistributable found at \(redistributable), but no executable Wine runtime — not a complete GPTK installation."
+        }
+        if searchedRootPaths.isEmpty {
+            return "Game Porting Toolkit not found: no candidate locations were available."
+        }
+        return "Game Porting Toolkit not found in \(searchedRootPaths.count) searched location(s)."
     }
 }
 
@@ -142,6 +166,17 @@ public actor RuntimeManager {
     public init() {}
 
     // MARK: Detection
+
+    /// §15.59: Rosetta availability is a pure filesystem check, so it must not
+    /// depend on the heavier Wine/GPTK sweep having run first. The GUI reads
+    /// this on bootstrap; before this method existed the property stayed at its
+    /// `false` default and the Runtime Manager claimed Rosetta was missing on a
+    /// host where it is installed.
+    @discardableResult
+    public func detectRosetta() -> Bool {
+        rosettaAvailable = RosettaDetector.isRosettaAvailable()
+        return rosettaAvailable
+    }
 
     /// Full runtime detection. Safe to call repeatedly; concurrent calls
     /// coalesce and repeat calls are skipped until `force: true`.
@@ -331,7 +366,17 @@ public actor RuntimeManager {
 
     // MARK: GPTK / D3DMetal
 
-    private func detectGPTK() async -> GPTKStatus? {
+    private func detectGPTK() async -> GPTKStatus {
+        let custom = UserDefaults.standard.string(forKey: Self.gptkPathKey)
+        return await Self.detectGPTK(
+            candidateRoots: Self.gptkCandidateRoots(customPath: custom),
+            versionQuery: Self.currentVersionQuery)
+    }
+
+    /// Candidate roots in priority order. A custom path is tried first, but it
+    /// is only accepted by `detectGPTK` when it contains a real Wine binary, so
+    /// an incomplete custom path cannot mask a valid installation elsewhere.
+    static func gptkCandidateRoots(customPath: String?) -> [String] {
         let fm = FileManager.default
         var roots: [String] = []
 
@@ -343,54 +388,118 @@ public actor RuntimeManager {
         }
         roots.append("/opt/homebrew/opt/game-porting-toolkit")
         roots.append("/usr/local/opt/game-porting-toolkit")
+        // Fully installed GPTK application bundle, if one was placed there.
+        roots.append("/Applications/Game Porting Toolkit.app/Contents/Resources/wine")
         // User-configured runtime path (Settings → Runtime).
-        if let custom = UserDefaults.standard.string(forKey: Self.gptkPathKey),
-           !custom.isEmpty, custom != "/" {
+        if let custom = customPath, !custom.isEmpty, custom != "/" {
             roots.insert(custom, at: 0)
         }
 
-        for root in roots {
-            guard fm.fileExists(atPath: root) else { continue }
-            // Locate the wine binary inside the GPTK tree.
-            let wineCandidates = [
-                root + "/bin/wine",
-                root + "/bin/wine64",
-                root + "/libexec/wine",
-            ]
-            let winePath = wineCandidates.first { fm.isExecutableFile(atPath: $0) }
+        var seen = Set<String>()
+        return roots.filter { seen.insert($0).inserted }
+    }
 
-            // Look for D3DMetal components within two levels of lib/.
-            var d3dmetal: [String] = []
-            let libDirs = [root + "/lib", root]
-            for libDir in libDirs {
-                if let entries = try? fm.contentsOfDirectory(atPath: libDir) {
-                    for entry in entries where entry.lowercased().contains("d3dmetal") {
-                        d3dmetal.append(libDir + "/" + entry)
-                    }
-                }
+    /// Locates the executable Wine binary in a complete GPTK-style runtime.
+    /// A GPTK redistributable has lib/external but no bin/wine and is therefore
+    /// deliberately not accepted as a runtime.
+    static func executableWine(in root: URL) -> URL? {
+        let fm = FileManager.default
+        for relative in ["bin/wine", "bin/wine64", "libexec/wine"] {
+            let candidate = root.appending(path: relative)
+            if fm.isExecutableFile(atPath: candidate.path) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    /// Finds D3DMetal components in the layouts Apple and VIctory use:
+    /// lib/external (VIctory and the evaluation redist) and redist/lib/external
+    /// (an unmounted/extracted evaluation DMG), plus their immediate parents.
+    static func d3dmetalComponents(in root: URL) -> [String] {
+        let fm = FileManager.default
+        let subdirectories = [
+            "lib/external",
+            "redist/lib/external",
+            "lib",
+            "redist/lib",
+            "",
+        ]
+        var paths: [String] = []
+        var seen = Set<String>()
+
+        for relative in subdirectories {
+            let directory = relative.isEmpty
+                ? root
+                : root.appending(path: relative, directoryHint: .isDirectory)
+            var isDirectory: ObjCBool = false
+            guard fm.fileExists(atPath: directory.path, isDirectory: &isDirectory),
+                  isDirectory.boolValue,
+                  let entries = try? fm.contentsOfDirectory(atPath: directory.path)
+            else { continue }
+
+            for entry in entries.sorted() where entry.lowercased().contains("d3dmetal") {
+                let path = directory.appending(path: entry).path
+                guard fm.fileExists(atPath: path), seen.insert(path).inserted else { continue }
+                paths.append(path)
+            }
+        }
+        return paths
+    }
+
+    /// Detects a complete GPTK runtime. An existing directory with no usable
+    /// Wine binary is recorded as incomplete and the search continues. This is
+    /// intentionally parameterized so regression tests can exercise candidate
+    /// ordering without touching the machine's real runtime directories.
+    static func detectGPTK(
+        candidateRoots: [String],
+        versionQuery: @escaping @Sendable (URL) async -> String?
+    ) async -> GPTKStatus {
+        let fm = FileManager.default
+        var searched: [String] = []
+        var seen = Set<String>()
+        var incomplete: [String] = []
+        var redistributable: [String] = []
+
+        for rawRoot in candidateRoots {
+            let root = rawRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !root.isEmpty, seen.insert(root).inserted else { continue }
+            searched.append(root)
+
+            let rootURL = URL(fileURLWithPath: root, isDirectory: true)
+            var isDirectory: ObjCBool = false
+            guard fm.fileExists(atPath: root, isDirectory: &isDirectory),
+                  isDirectory.boolValue
+            else { continue }
+
+            let d3dmetal = Self.d3dmetalComponents(in: rootURL)
+            guard let wine = Self.executableWine(in: rootURL) else {
+                incomplete.append(root)
+                if !d3dmetal.isEmpty { redistributable.append(root) }
+                continue
             }
 
-            var version: String?
-            if let winePath {
-                version = await queryWineVersion(URL(fileURLWithPath: winePath))
-            }
+            let version = await versionQuery(wine)
             return GPTKStatus(
                 rootPath: root,
-                wineBinaryPath: winePath,
+                wineBinaryPath: wine.path,
                 wineVersion: version,
                 d3dmetalDetected: !d3dmetal.isEmpty,
-                d3dmetalPaths: Array(d3dmetal.prefix(6)))
+                d3dmetalPaths: Array(d3dmetal.prefix(6)),
+                incompleteRootPaths: incomplete,
+                redistributableRootPaths: redistributable,
+                searchedRootPaths: searched)
         }
+
         return GPTKStatus(
-            rootPath: roots.first ?? "",
+            rootPath: "",
             wineBinaryPath: nil,
             wineVersion: nil,
             d3dmetalDetected: false,
-            d3dmetalPaths: [])
-    }
-
-    private func queryWineVersion(_ binary: URL) async -> String? {
-        await Self.currentVersionQuery(binary)
+            d3dmetalPaths: [],
+            incompleteRootPaths: incomplete,
+            redistributableRootPaths: redistributable,
+            searchedRootPaths: searched)
     }
 
     // MARK: Selection

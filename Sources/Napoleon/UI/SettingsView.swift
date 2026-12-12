@@ -7,9 +7,22 @@ struct SettingsView: View {
     @AppStorage(AppState.scanOnLaunchKey) private var scanOnLaunch = true
     @AppStorage(AppState.verboseLoggingKey) private var verboseLogging = false
     @AppStorage(AppState.accentKey) private var accent = "cyan"
+    @State private var gdk: XboxGDKReport?
 
     var body: some View {
         Form {
+            Section("Library") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Sort, filter and search preferences are kept between launches.")
+                        .font(.caption)
+                        .foregroundStyle(Theme.textTertiary)
+                    HStack(spacing: 10) {
+                        Button("Show onboarding again") { state.restartOnboarding() }
+                        Button("Reset library view") { GameLibraryPreferences.clear() }
+                        Spacer()
+                    }
+                }
+            }
             Section("Game directory") {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -49,46 +62,42 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
             }
 
-            Section("Runtimes") {
+            Section("VIctory") {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Wine binary")
+                    Text("VIctory checkout")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(Theme.textSecondary)
                     HStack {
-                        Text(UserDefaults.standard.string(forKey: AppState.winePathKey)?.isEmpty == false
-                             ? UserDefaults.standard.string(forKey: AppState.winePathKey)!
+                        Text(UserDefaults.standard.string(forKey: AppState.victoryPathKey)?.isEmpty == false
+                             ? UserDefaults.standard.string(forKey: AppState.victoryPathKey)!
                              : "Automatic detection")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(Theme.textSecondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer()
-                        Button("Choose…") {
-                            chooseWineExecutable()
-                        }
-                        Button("Clear") { Task { await state.setWinePath(nil) } }
+                        Button("Choose…") { chooseVictoryDirectory() }
+                        Button("Clear") { Task { await state.setVictoryPath(nil); gdk = await state.currentGDKReport() } }
                     }
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Game Porting Toolkit root")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(Theme.textSecondary)
-                    HStack {
-                        Text(UserDefaults.standard.string(forKey: AppState.gptkPathKey)?.isEmpty == false
-                             ? UserDefaults.standard.string(forKey: AppState.gptkPathKey)!
-                             : "Automatic detection")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(Theme.textSecondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(gdk?.isAvailable == true ? Theme.statusGreen
+                                  : (gdk == nil ? Theme.statusGray : Theme.statusYellow))
+                            .frame(width: 6, height: 6)
+                        Text(gdkLabel)
+                            .font(.caption)
+                            .foregroundStyle(Theme.textTertiary)
                         Spacer()
-                        Button("Choose…") {
-                            chooseGPTKDirectory()
+                        Button("Refresh") {
+                            Task {
+                                await state.refreshRuntimes()
+                                gdk = await state.currentGDKReport()
+                            }
                         }
-                        Button("Clear") { Task { await state.setGPTKPath(nil) } }
+                        .controlSize(.small)
                     }
                 }
-                Text("Napoleon detects runtimes automatically; these overrides take precedence when valid. Napoleon never installs runtimes silently.")
+                Text("Napoleon launches Xbox GDK titles through VIctory. Ordinary Wine is not managed by Napoleon and is not a supported runtime here.")
                     .font(.caption)
                     .foregroundStyle(Theme.textTertiary)
             }
@@ -110,28 +119,31 @@ struct SettingsView: View {
                 KeyValueRow(key: "Architecture", value: "arm64 (Apple Silicon native)")
             }
         }
+        .task { gdk = await state.currentGDKReport() }
         .formStyle(.grouped)
         .frame(width: 520, height: 480)
     }
 
-    private func chooseWineExecutable() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = false
-        panel.canChooseFiles = true
-        panel.canCreateDirectories = false
-        panel.message = "Choose the wine (or wine64) executable."
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task { await state.setWinePath(url.path) }
-    }
-
-    private func chooseGPTKDirectory() {
+    private func chooseVictoryDirectory() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = false
-        panel.message = "Choose the Game Porting Toolkit root directory."
+        panel.message = "Choose the VIctory checkout directory."
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task { await state.setGPTKPath(url.path) }
+        Task {
+            await state.setVictoryPath(url.path)
+            gdk = await state.currentGDKReport()
+        }
+    }
+
+    private var gdkLabel: String {
+        guard let gdk else { return "Checking VIctory…" }
+        switch gdk.state {
+        case .available:    return "Available — required VIctory components validated"
+        case .incomplete:   return "Incomplete — " + gdk.unsatisfiedComponents.map(\.name).joined(separator: ", ")
+        case .notInstalled: return "Not installed — VIctory was not detected"
+        }
     }
 
     private func chooseDirectory() {

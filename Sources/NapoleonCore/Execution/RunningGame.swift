@@ -53,6 +53,10 @@ public final class RunningGame: Identifiable, ObservableObject {
     public let arguments: [String]
     public let workingDirectory: URL
     public let runtimeDescription: String
+    /// The reproducible launch condition decided before the process started.
+    /// Immutable on purpose: the persisted record and the finished process
+    /// must describe the same conditions.
+    public let launchCondition: LaunchCondition
     public let startedAt = Date()
 
     /// The spawned process (native and wine-launcher cases).
@@ -76,7 +80,8 @@ public final class RunningGame: Identifiable, ObservableObject {
     private var stderrHandle: FileHandle?
 
     init(titleName: String, file: DiscoveredFile, backendID: String, backendName: String,
-         arguments: [String], workingDirectory: URL, runtimeDescription: String) {
+         arguments: [String], workingDirectory: URL, runtimeDescription: String,
+         launchCondition: LaunchCondition = .unknown) {
         self.titleName = titleName
         self.executableName = file.name
         self.executableURL = file.url
@@ -85,6 +90,7 @@ public final class RunningGame: Identifiable, ObservableObject {
         self.arguments = arguments
         self.workingDirectory = workingDirectory
         self.runtimeDescription = runtimeDescription
+        self.launchCondition = launchCondition
 
         // Per-session log files.
         let stamp = ISO8601DateFormatter().string(from: startedAt)

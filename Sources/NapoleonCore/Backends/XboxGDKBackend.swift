@@ -93,7 +93,13 @@ public final class XboxGDKBackend: LaunchBackend {
 
     // MARK: Launch
 
-    public func launch(_ request: LaunchRequest) async throws -> RunningGame {
+    /// The Xbox GDK path deliberately does NOT take runtime authority from the
+    /// Wine resolver: VIctory ships and owns its own patched runtime. The
+    /// selection is accepted only to prove Napoleon kept the two paths apart.
+    public func launch(_ request: LaunchRequest, selection: RuntimeSelection) async throws -> RunningGame {
+        guard selection.architecture == .xboxGDK else {
+            throw LaunchError.backendNotReady(Self.backendID)
+        }
         guard let installation, installation.isRunnable else {
             throw LaunchError.backendNotReady(Self.backendID)
         }
@@ -161,10 +167,38 @@ public final class XboxGDKBackend: LaunchBackend {
         // Spawn VIctory's official launcher: run --execute <exe>
         // [-- <title args>]. Working directory preserved; stdout/stderr
         // captured into the session's log files by RunningGame.
+        // Package root (§15.57 → §15.59): the runtime mounts one directory at
+        // `G:`, and this package needs a single layout mapping there. Napoleon
+        // materialises a symlink-only mirror and hands that to the runtime, so
+        // the game files themselves are never touched. An explicit
+        // VICTORY_PACKAGE_ROOT from the user wins and is passed through.
+        var overrides = request.environment.filter { $0.key != "NAPOLEON_VICTORY_DRYRUN" }
+        // Test seam: a caller may point the mirror somewhere else. Never
+        // forwarded to the runtime.
+        let overlayBase = overrides["NAPOLEON_GDK_OVERLAY_BASE"]
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }
+        overrides["NAPOLEON_GDK_OVERLAY_BASE"] = nil
+        if overrides["VICTORY_PACKAGE_ROOT"] == nil {
+            do {
+                let overlay = try PackageRootOverlay().materialize(
+                    package: request.file.url.deletingLastPathComponent(),
+                    base: overlayBase)
+                overrides["VICTORY_PACKAGE_ROOT"] = overlay.path
+                await LogStore.shared.add(level: .info, category: "launch",
+                                          message: "Package root mirror: " + overlay.path)
+            } catch {
+                // A missing mirror is not cosmetic: the title would trap in
+                // package init, so the launch is refused with the reason.
+                throw LaunchError.notLaunchable(
+                    request.titleName + ": the package root mirror could not be built: " + error.localizedDescription)
+            }
+        }
+
         try Self.spawn(
             game: game,
             installation: installation,
-            request: request)
+            request: request,
+            environment: overrides)
 
         activeGameIDs.insert(game.id)
         await LogStore.shared.add(level: .info, category: "launch",
@@ -182,10 +216,11 @@ public final class XboxGDKBackend: LaunchBackend {
     /// must already exist, which validation guarantees.
     @MainActor
     private static func spawn(game: RunningGame, installation: VIctoryInstallation,
-                              request: LaunchRequest) throws {
+                              request: LaunchRequest,
+                              environment overrides: [String: String]) throws {
         let environment = VIctoryEnvironment.wineEnvironment(
             installation: installation,
-            overrides: request.environment.filter { $0.key != "NAPOLEON_VICTORY_DRYRUN" })
+            overrides: overrides)
 
         var arguments: [String] = ["run", "--execute", request.file.url.path]
         if !request.arguments.isEmpty {

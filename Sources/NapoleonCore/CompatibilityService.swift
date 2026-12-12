@@ -11,8 +11,6 @@ import Foundation
 public enum CompatibilityService {
 
     private static let nativeBackendID = NativeMacBackend.backendID
-    private static let wineBackendID = WineBackend.backendID
-    private static let gptkBackendID = GamePortingToolkitBackend.backendID
     private static let victoryBackendID = XboxGDKBackend.backendID
 
     // MARK: Per-executable verdicts
@@ -112,24 +110,23 @@ public enum CompatibilityService {
                 candidateBackendIDs: [victoryBackendID])
         }
 
-        // Plain Windows PC executable → genuine Wine/GPTK candidate.
+        // Plain Windows PC executable. §15.56 removed Napoleon's ordinary Wine
+        // route, so this classifies honestly as recognised-but-not-launchable
+        // rather than pointing at a backend that no longer exists.
         var details: [String] = [
             "\(file.name) is a \(machineText) Windows PE (subsystem \(analysis.subsystem.map(String.init) ?? "unknown")).",
-            "No Xbox GDK console indicators were found — this classifies as a standard Windows PC executable.",
-            "Wine-compatible execution requires an installed, validated Wine or Game Porting Toolkit runtime; see the Runtime Manager for the current status.",
-            "Graphics translation (D3DMetal) applies only to a verified GPTK runtime; without it, Wine falls back to its built-in graphics path.",
+            "No Xbox GDK console indicators were found — this is a standard Windows PC executable, not an Xbox GDK title.",
+            "Napoleon no longer provides or manages an ordinary Wine runtime, so it has no backend for ordinary Windows PC executables.",
+            "Running this title is therefore not available in Napoleon. This is a stated product boundary, not a missing download: nothing in the app will offer to install Wine.",
         ]
         if !analysis.imports.isEmpty {
             details.append("Imported system libraries: \(analysis.imports.prefix(8).joined(separator: ", ")).")
         }
-        if file.format == .peArm64 {
-            details.append("ARM64 Windows binaries have limited Wine support; launching may fail at runtime.")
-        }
         return CompatibilityVerdict(
             status: .windowsPCGame,
-            headline: "Windows PC game — Wine or Game Porting Toolkit required",
+            headline: "Ordinary Windows PC executable — no backend in Napoleon",
             details: details,
-            candidateBackendIDs: [wineBackendID, gptkBackendID])
+            candidateBackendIDs: [])
     }
 
     // MARK: Whole-title verdicts
